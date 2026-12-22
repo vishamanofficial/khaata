@@ -1,0 +1,32 @@
+{
+  "name": "Khaata — Personal Expense Tracker",
+  "short_name": "Khaata",
+  "description": "Minimal, private multi-currency personal expense tracker with offline sync and quick add.",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F6F7F9",
+  "theme_color": "#FFFFFF",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Quick Add Expense",
+      "short_name": "Quick Add",
+      "url": "/quick-add",
+      "description": "Fast expense or income entry"
+    },
+    {
+      "name": "Transactions",
+      "short_name": "Activity",
+      "url": "/transactions"
+    }
+  ]
+}
