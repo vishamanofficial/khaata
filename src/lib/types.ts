@@ -21,6 +21,8 @@ export interface AccountDTO {
   currentBalance: string;
   icon: string;
   color: string;
+  statementDay?: number | null;
+  dueDay?: number | null;
   isArchived: boolean;
   createdAt: string;
 }
@@ -83,6 +85,7 @@ export interface RecurringDTO {
   nextDueDate: string;
   isSubscription: boolean;
   isActive: boolean;
+  autoPost?: boolean;
 }
 
 export interface TemplateDTO {
@@ -101,11 +104,14 @@ export interface DebtDTO {
   personName: string;
   direction: 'lent' | 'borrowed';
   amount: string;
+  settledAmount?: string;
+  remainingAmount?: string;
   currency: string;
   accountId: string | null;
   accountName: string | null;
   dueDate: string | null;
   notes: string;
+  splitGroupId?: string | null;
   status: 'open' | 'settled';
   settledAt: string | null;
 }
@@ -138,8 +144,21 @@ export interface BudgetDTO {
   remaining: string;
   utilization: number;
   isOverBudget: boolean;
+  pacePct?: number;
+  paceStatus?: 'on_track' | 'fast' | 'over';
   startDate?: string | null;
   endDate?: string | null;
+}
+
+export interface UpcomingBillDTO {
+  id: string;
+  name: string;
+  amount: string;
+  currency: string;
+  dueDate: string;
+  kind: 'recurring' | 'credit_card';
+  isDueTodayOrPast: boolean;
+  isSubscription?: boolean;
 }
 
 export interface DashboardAnalyticsDTO {
@@ -153,8 +172,12 @@ export interface DashboardAnalyticsDTO {
     savingsRate: number;
     overallBudget: BudgetDTO | null;
     safeToSpend?: string;
+    spentToday?: string;
+    dailySafeToSpend?: string | null;
+    daysLeftInMonth?: number;
     upcomingBills?: string;
     upcomingBillsCount?: number;
+    upcomingBillsList?: UpcomingBillDTO[];
   };
   insights?: {
     expenseDeltaPct: number | null;

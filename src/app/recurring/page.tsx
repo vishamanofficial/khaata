@@ -27,6 +27,7 @@ export default function RecurringPage() {
   const [frequency, setFrequency] = useState<'daily' | 'weekly' | 'monthly' | 'yearly'>('monthly');
   const [nextDueDate, setNextDueDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [isSubscription, setIsSubscription] = useState(true);
+  const [autoPost, setAutoPost] = useState(false);
 
   const loadData = useCallback(async () => {
     if (!user) return;
@@ -65,6 +66,7 @@ export default function RecurringPage() {
           frequency,
           nextDueDate: new Date(`${nextDueDate}T12:00:00`).toISOString(),
           isSubscription,
+          autoPost,
         }),
       });
       toast.success('Recurring entry added.');
@@ -87,6 +89,19 @@ export default function RecurringPage() {
       loadData();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Action failed');
+    }
+  };
+
+  const toggleAutoPost = async (item: RecurringDTO) => {
+    try {
+      await apiFetch(`/api/recurring/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ autoPost: !item.autoPost }),
+      });
+      toast.success(item.autoPost ? 'Auto-post disabled.' : 'Auto-post enabled.');
+      loadData();
+    } catch {
+      toast.error('Could not update auto-post.');
     }
   };
 
@@ -174,10 +189,14 @@ export default function RecurringPage() {
               <Label>Next Due Date</Label>
               <Input type="date" required value={nextDueDate} onChange={(e) => setNextDueDate(e.target.value)} />
             </div>
-            <div className="flex items-end pb-2">
+            <div className="flex flex-wrap items-center gap-4 pb-2">
               <label className="flex items-center gap-2 text-[13px] font-medium text-[#1D1D1F] cursor-pointer">
                 <input type="checkbox" checked={isSubscription} onChange={(e) => setIsSubscription(e.target.checked)} className="w-4 h-4 accent-[#0071E3]" />
                 Subscription
+              </label>
+              <label className="flex items-center gap-2 text-[13px] font-medium text-[#1D1D1F] cursor-pointer">
+                <input type="checkbox" checked={autoPost} onChange={(e) => setAutoPost(e.target.checked)} className="w-4 h-4 accent-[#0071E3]" />
+                Auto-post on due date
               </label>
             </div>
             <div className="sm:col-span-2 lg:col-span-4 flex justify-end gap-2 pt-1">
@@ -205,6 +224,16 @@ export default function RecurringPage() {
                 <div className="flex items-center gap-2">
                   <span className="text-[14px] font-semibold text-[#1D1D1F]">{item.name}</span>
                   {item.isSubscription && <Badge tone="blue">Sub</Badge>}
+                  <button
+                    type="button"
+                    onClick={() => toggleAutoPost(item)}
+                    className="cursor-pointer"
+                    title="Toggle auto-post on due date"
+                  >
+                    <Badge tone={item.autoPost ? 'emerald' : 'slate'}>
+                      {item.autoPost ? 'Auto' : 'Manual'}
+                    </Badge>
+                  </button>
                 </div>
                 <div className="text-[12px] text-[#6E6E73] mt-0.5 capitalize">
                   {item.frequency} · {item.accountName} · Due {item.nextDueDate.slice(0, 10)}

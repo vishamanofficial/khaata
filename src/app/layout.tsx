@@ -29,7 +29,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body className="min-h-screen bg-[#F8FAFC] text-slate-900 font-sans">
+      <body suppressHydrationWarning className="min-h-screen bg-[#F8FAFC] text-slate-900 font-sans">
         <ToastProvider>
           <AuthProvider>{children}</AuthProvider>
         </ToastProvider>

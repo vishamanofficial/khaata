@@ -44,6 +44,8 @@ export async function POST(req: NextRequest) {
       currentBalance: mongoose.Types.Decimal128.fromString(opening),
       icon: input.icon,
       color: input.color,
+      statementDay: input.type === 'credit_card' ? (input.statementDay ?? null) : null,
+      dueDay: input.type === 'credit_card' ? (input.dueDay ?? null) : null,
     });
 
     if (!user.lastAccountId) {

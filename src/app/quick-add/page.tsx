@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { CheckCircle2, ChevronLeft, WifiOff, Smartphone, Mic, Sparkles, Plus } from 'lucide-react';
 import { apiFetch } from '@/lib/client-api';
-import { parseNaturalEntry } from '@/lib/nl-parser';
+import { evaluateSimpleExpression, parseNaturalEntry } from '@/lib/nl-parser';
 import {
   cacheWorkspaceMeta,
   enqueuePendingTransaction,
@@ -17,7 +17,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { Button, SegmentedControl } from '@/components/ui/Primitives';
 import { Picker } from '@/components/ui/Picker';
-import type { AccountDTO, CategoryDTO, TemplateDTO } from '@/lib/types';
+import type { AccountDTO, CategoryDTO, TemplateDTO, TransactionDTO } from '@/lib/types';
 
 export default function QuickAddPage() {
   const { user, loading, isOnline, refreshPendingCount } = useAuth();
@@ -34,11 +34,15 @@ export default function QuickAddPage() {
   const [accounts, setAccounts] = useState<AccountDTO[]>([]);
   const [categories, setCategories] = useState<CategoryDTO[]>([]);
   const [templates, setTemplates] = useState<TemplateDTO[]>([]);
+  const [recentTxs, setRecentTxs] = useState<TransactionDTO[]>([]);
   const [nlText, setNlText] = useState('');
   const [listening, setListening] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedMode, setSavedMode] = useState<'server' | 'offline' | null>(null);
   const [showGuide, setShowGuide] = useState(false);
+  const [lastSubmitted, setLastSubmitted] = useState<{ amount: string; type: string; at: number } | null>(null);
+
+  const computedAmount = evaluateSimpleExpression(amount);
 
   useEffect(() => {
     if (!loading && !user) {
@@ -68,11 +72,39 @@ export default function QuickAddPage() {
       apiFetch<{ accounts: AccountDTO[] }>('/api/accounts'),
       apiFetch<{ categories: CategoryDTO[] }>('/api/categories'),
       apiFetch<{ templates: TemplateDTO[] }>('/api/templates').catch(() => ({ templates: [] })),
+      apiFetch<{ transactions: TransactionDTO[] }>('/api/transactions?limit=50').catch(() => ({ transactions: [] })),
     ])
-      .then(async ([aRes, cRes, tRes]) => {
-        applyDefaults(aRes.accounts || [], cRes.categories || []);
+      .then(async ([aRes, cRes, tRes, txRes]) => {
+        const accs = aRes.accounts || [];
+        const cats = cRes.categories || [];
+        applyDefaults(accs, cats);
         setTemplates(tRes.templates || []);
-        await cacheWorkspaceMeta(user.id, aRes.accounts || [], cRes.categories || []);
+        setRecentTxs(txRes.transactions || []);
+        await cacheWorkspaceMeta(user.id, accs, cats);
+
+        // Apply URL query parameters for iOS Shortcuts / Back Tap integration
+        if (typeof window !== 'undefined') {
+          const sp = new URLSearchParams(window.location.search);
+          const qText = sp.get('text');
+          const qAmount = sp.get('amount');
+          const qDesc = sp.get('desc');
+          const qType = sp.get('type');
+          if (qText) {
+            setNlText(qText);
+            const parsed = parseNaturalEntry(qText, accs, cats);
+            if (parsed) {
+              setType(parsed.type);
+              setAmount(parsed.amount);
+              if (parsed.accountId) setAccountId(parsed.accountId);
+              if (parsed.categoryId) setCategoryId(parsed.categoryId);
+              if (parsed.description) setDescription(parsed.description);
+            }
+          } else {
+            if (qType === 'income' || qType === 'expense') setType(qType);
+            if (qAmount) setAmount(qAmount);
+            if (qDesc) setDescription(qDesc);
+          }
+        }
       })
       .catch(async () => {
         const cached = await getCachedWorkspaceMeta(user.id);
@@ -169,9 +201,26 @@ export default function QuickAddPage() {
     }
   };
 
+  const handleDescriptionChange = (val: string) => {
+    setDescription(val);
+    const trimmed = val.trim().toLowerCase();
+    if (trimmed.length >= 3 && recentTxs.length > 0) {
+      const match = recentTxs.find(
+        (t) =>
+          t.type === type &&
+          t.description &&
+          t.description.toLowerCase().includes(trimmed) &&
+          t.categoryId
+      );
+      if (match?.categoryId) setCategoryId(match.categoryId);
+      if (match?.accountId) setAccountId(match.accountId);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!amount || Number(amount) <= 0) {
+    const resolvedAmount = computedAmount || amount.trim();
+    if (!resolvedAmount || Number(resolvedAmount) <= 0 || Number.isNaN(Number(resolvedAmount))) {
       toast.error('Enter an amount greater than zero.');
       return;
     }
@@ -180,12 +229,22 @@ export default function QuickAddPage() {
       return;
     }
 
+    // Soft duplicate-entry guard (10 minutes)
+    const isRecentDup =
+      lastSubmitted &&
+      lastSubmitted.type === type &&
+      lastSubmitted.amount === resolvedAmount &&
+      Date.now() - lastSubmitted.at < 10 * 60 * 1000;
+    if (isRecentDup && !window.confirm(`You just logged ${formatCurrency(resolvedAmount, currency)}. Save it again?`)) {
+      return;
+    }
+
     const idempotencyKey = generateIdempotencyKey();
     const payload = {
       type,
       accountId,
       categoryId: categoryId || null,
-      amount,
+      amount: resolvedAmount,
       currency,
       date: new Date(`${date}T12:00:00`).toISOString(),
       description: description.trim(),
@@ -213,6 +272,7 @@ export default function QuickAddPage() {
         });
         setSavedMode('server');
       }
+      setLastSubmitted({ amount: resolvedAmount, type, at: Date.now() });
       setAmount('');
       setDescription('');
     } catch {
@@ -226,6 +286,7 @@ export default function QuickAddPage() {
       });
       await refreshPendingCount();
       setSavedMode('offline');
+      setLastSubmitted({ amount: resolvedAmount, type, at: Date.now() });
       setAmount('');
       setDescription('');
     } finally {
@@ -301,7 +362,7 @@ export default function QuickAddPage() {
           <input
             value={nlText}
             onChange={(e) => handleParseText(e.target.value)}
-            placeholder='Try "paid 350 for lunch from hdfc"'
+            placeholder='Paste SMS or type "paid 350 for lunch hdfc"'
             className="flex-1 text-[13px] text-[#1D1D1F] placeholder:text-[#AEAEB2] bg-transparent focus:outline-none"
           />
           <button
@@ -355,10 +416,8 @@ export default function QuickAddPage() {
                 {getCurrencyMeta(currency).symbol}
               </span>
               <input
-                type="number"
+                type="text"
                 inputMode="decimal"
-                step="any"
-                min="0"
                 required
                 autoFocus
                 placeholder="0"
@@ -367,11 +426,19 @@ export default function QuickAddPage() {
                   setSavedMode(null);
                   setAmount(e.target.value);
                 }}
-                className={`w-52 text-[54px] leading-none font-bold tracking-[-0.04em] tabular-nums text-center bg-transparent focus:outline-none placeholder:text-[#D1D1D6] ${
+                onBlur={() => {
+                  if (computedAmount) setAmount(computedAmount);
+                }}
+                className={`w-56 text-[48px] leading-none font-bold tracking-[-0.04em] tabular-nums text-center bg-transparent focus:outline-none placeholder:text-[#D1D1D6] ${
                   type === 'income' ? 'text-[#1F8A5B]' : 'text-[#1D1D1F]'
                 }`}
               />
             </div>
+            {computedAmount && (
+              <div className="mt-2 text-[13px] font-semibold text-[#0071E3] tabular-nums">
+                = {formatCurrency(computedAmount, currency)}
+              </div>
+            )}
             <div className="mt-4 flex justify-center">
               <Picker
                 pill
@@ -439,7 +506,7 @@ export default function QuickAddPage() {
             <input
               placeholder="Note (coffee, cab, lunch…)"
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
+              onChange={(e) => handleDescriptionChange(e.target.value)}
               className="w-full px-4 py-3.5 text-[14px] text-[#1D1D1F] placeholder:text-[#AEAEB2] bg-transparent focus:outline-none"
             />
           </div>

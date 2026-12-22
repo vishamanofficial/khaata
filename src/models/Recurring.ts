@@ -15,6 +15,7 @@ export interface IRecurring extends Document {
   nextDueDate: Date;
   isSubscription: boolean;
   isActive: boolean;
+  autoPost: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -32,6 +33,7 @@ const RecurringSchema = new Schema<IRecurring>(
     nextDueDate: { type: Date, required: true, index: true },
     isSubscription: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
+    autoPost: { type: Boolean, default: false },
   },
   { timestamps: true }
 );

@@ -122,6 +122,15 @@ export async function getBudgetProgress(user: IUser) {
 
     const remaining = subMoney(limitInBase, spent, base);
     const utilization = moneyPercentage(spent, limitInBase);
+    const isOverBudget = toDecimal(spent).gt(toDecimal(limitInBase));
+    const totalMs = Math.max(1, end.getTime() - start.getTime());
+    const elapsedMs = Math.min(totalMs, Math.max(0, now.getTime() - start.getTime()));
+    const pacePct = Math.round((elapsedMs / totalMs) * 100);
+    const paceStatus: 'on_track' | 'fast' | 'over' = isOverBudget
+      ? 'over'
+      : utilization > pacePct + 15
+      ? 'fast'
+      : 'on_track';
     const cat = b.categoryId ? catMap.get(b.categoryId.toString()) : undefined;
 
     results.push({
@@ -138,7 +147,9 @@ export async function getBudgetProgress(user: IUser) {
       spent,
       remaining,
       utilization,
-      isOverBudget: toDecimal(spent).gt(toDecimal(limitInBase)),
+      isOverBudget,
+      pacePct,
+      paceStatus,
       startDate: start.toISOString(),
       endDate: end.toISOString(),
     });
@@ -347,9 +358,77 @@ export async function getDashboardAnalytics(
 
   // Safe-to-Spend = totalBalance - upcoming recurring bills (next 7 days)
   let upcomingBills = '0.00';
+  const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  const upcomingBillsList: Array<{
+    id: string;
+    name: string;
+    amount: string;
+    currency: string;
+    dueDate: string;
+    kind: 'recurring' | 'credit_card';
+    isDueTodayOrPast: boolean;
+    isSubscription?: boolean;
+  }> = [];
+
   for (const r of dueRecurring) {
-    upcomingBills = addMoney(upcomingBills, r.amount.toString(), base);
+    const amt = roundMoney(r.amount.toString(), r.currency);
+    upcomingBills = addMoney(upcomingBills, amt, base);
+    const dd = new Date(r.nextDueDate);
+    upcomingBillsList.push({
+      id: r._id.toString(),
+      name: r.name,
+      amount: amt,
+      currency: r.currency,
+      dueDate: dd.toISOString(),
+      kind: 'recurring',
+      isDueTodayOrPast: dd <= todayEnd,
+      isSubscription: Boolean(r.isSubscription),
+    });
   }
+
+  // Also surface credit cards with dueDay falling in the next 7 days
+  for (const acc of accounts) {
+    if (acc.type !== 'credit_card' || !acc.dueDay) continue;
+    const dueCandidate = new Date(now.getFullYear(), now.getMonth(), acc.dueDay, 23, 59, 59, 999);
+    if (dueCandidate < new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)) {
+      dueCandidate.setMonth(dueCandidate.getMonth() + 1);
+    }
+    if (dueCandidate <= next7End) {
+      const owed = toDecimal(acc.currentBalance.toString()).lt(0)
+        ? toDecimal(acc.currentBalance.toString()).abs().toFixed(2)
+        : '0.00';
+      upcomingBillsList.push({
+        id: acc._id.toString(),
+        name: `${acc.name} Bill Due`,
+        amount: owed,
+        currency: acc.currency,
+        dueDate: dueCandidate.toISOString(),
+        kind: 'credit_card',
+        isDueTodayOrPast: dueCandidate <= todayEnd,
+      });
+    }
+  }
+  upcomingBillsList.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+  // Spent today
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  let spentToday = '0.00';
+  for (const tx of periodTxs) {
+    if (tx.type !== 'expense') continue;
+    const txDate = new Date(tx.date);
+    if (txDate >= todayStart && txDate <= todayEnd) {
+      spentToday = addMoney(spentToday, tx.convertedAmount.toString(), base);
+    }
+  }
+
+  const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const daysLeftInMonth = Math.max(1, lastDayOfMonth - now.getDate() + 1);
+  const dailySafeToSpend = overallBudget
+    ? toDecimal(overallBudget.remaining).gt(0)
+      ? toDecimal(overallBudget.remaining).div(daysLeftInMonth).toFixed(2)
+      : '0.00'
+    : null;
+
   const safeToSpend = subMoney(totalBalance, upcomingBills, base);
 
   return {
@@ -363,8 +442,12 @@ export async function getDashboardAnalytics(
       savingsRate,
       overallBudget,
       safeToSpend,
+      spentToday,
+      dailySafeToSpend,
+      daysLeftInMonth,
       upcomingBills,
-      upcomingBillsCount: dueRecurring.length,
+      upcomingBillsCount: upcomingBillsList.length,
+      upcomingBillsList,
     },
     insights: {
       expenseDeltaPct,

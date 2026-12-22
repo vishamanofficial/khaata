@@ -56,6 +56,23 @@ export async function POST(req: NextRequest, context: Ctx) {
   }
 }
 
+export async function PATCH(req: NextRequest, context: Ctx) {
+  try {
+    const user = await requireUser(req);
+    const { id } = await context.params;
+    const body = await req.json().catch(() => ({}));
+    await connectDB();
+    const rec = await Recurring.findOne({ _id: id, userId: user._id });
+    if (!rec) throw new NotFoundError('Recurring item not found');
+    if (typeof body.autoPost === 'boolean') rec.autoPost = body.autoPost;
+    if (typeof body.isActive === 'boolean') rec.isActive = body.isActive;
+    await rec.save();
+    return NextResponse.json({ success: true, autoPost: Boolean(rec.autoPost) });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
+
 export async function DELETE(req: NextRequest, context: Ctx) {
   try {
     const user = await requireUser(req);

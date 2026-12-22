@@ -3,18 +3,22 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Plus, Flag, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
-import { Badge, Button, Card, EmptyState, Input, Label } from '@/components/ui/Primitives';
+import { Badge, Button, Card, EmptyState, Input, Label, Select } from '@/components/ui/Primitives';
 import { apiFetch } from '@/lib/client-api';
 import { formatCurrency } from '@/lib/money';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
-import type { GoalDTO } from '@/lib/types';
+import type { AccountDTO, GoalDTO } from '@/lib/types';
 
 export default function GoalsPage() {
   const { user } = useAuth();
   const toast = useToast();
   const [goals, setGoals] = useState<GoalDTO[]>([]);
+  const [accounts, setAccounts] = useState<AccountDTO[]>([]);
   const [showForm, setShowForm] = useState(false);
+  const [contributingGoal, setContributingGoal] = useState<GoalDTO | null>(null);
+  const [contribAmount, setContribAmount] = useState('1000');
+  const [contribAccountId, setContribAccountId] = useState('');
 
   const [name, setName] = useState('');
   const [targetAmount, setTargetAmount] = useState('');
@@ -24,8 +28,12 @@ export default function GoalsPage() {
   const loadGoals = useCallback(async () => {
     if (!user) return;
     try {
-      const res = await apiFetch<{ goals: GoalDTO[] }>('/api/goals');
-      setGoals(res.goals || []);
+      const [gRes, aRes] = await Promise.all([
+        apiFetch<{ goals: GoalDTO[] }>('/api/goals'),
+        apiFetch<{ accounts: AccountDTO[] }>('/api/accounts'),
+      ]);
+      setGoals(gRes.goals || []);
+      setAccounts(aRes.accounts || []);
     } catch {
       // ignore
     }
@@ -62,15 +70,21 @@ export default function GoalsPage() {
     }
   };
 
-  const handleAddFunds = async (goal: GoalDTO) => {
-    const raw = window.prompt(`Add funds to "${goal.name}" (${goal.currency}):`, '1000');
-    if (!raw || Number(raw) <= 0) return;
+  const handleAddFunds = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!contributingGoal || !contribAmount || Number(contribAmount) <= 0) return;
     try {
-      await apiFetch(`/api/goals/${goal.id}`, {
+      await apiFetch(`/api/goals/${contributingGoal.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ addAmount: raw }),
+        body: JSON.stringify({
+          addAmount: contribAmount,
+          accountId: contribAccountId || undefined,
+        }),
       });
-      toast.success(`Added ${formatCurrency(raw, goal.currency)} to ${goal.name}.`);
+      toast.success(`Added ${formatCurrency(contribAmount, contributingGoal.currency)} to ${contributingGoal.name}.`);
+      setContributingGoal(null);
+      setContribAmount('1000');
+      setContribAccountId('');
       loadGoals();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to update');
@@ -93,6 +107,46 @@ export default function GoalsPage() {
         </Button>
       }
     >
+      {contributingGoal && (
+        <Card className="p-5 mb-5 animate-sheet-up border-[#0071E3]/25">
+          <h2 className="text-[15px] font-semibold text-[#1D1D1F] mb-3">
+            Add Funds to {contributingGoal.name}
+          </h2>
+          <form onSubmit={handleAddFunds} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+            <div>
+              <Label>Amount ({contributingGoal.currency})</Label>
+              <Input
+                type="number"
+                inputMode="decimal"
+                step="any"
+                min="0"
+                required
+                value={contribAmount}
+                onChange={(e) => setContribAmount(e.target.value)}
+                className="tabular-nums"
+              />
+            </div>
+            <div>
+              <Label>Deduct from Account (optional)</Label>
+              <Select value={contribAccountId} onChange={(e) => setContribAccountId(e.target.value)}>
+                <option value="">Track goal only</option>
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>{a.name}</option>
+                ))}
+              </Select>
+            </div>
+            <div className="flex gap-2 justify-end">
+              <Button type="button" variant="secondary" size="sm" onClick={() => setContributingGoal(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="accent" size="sm">
+                Add Funds
+              </Button>
+            </div>
+          </form>
+        </Card>
+      )}
+
       {showForm && (
         <Card className="p-6 mb-5 animate-sheet-up">
           <form onSubmit={handleCreate} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -160,7 +214,7 @@ export default function GoalsPage() {
                     ? 'Goal reached!'
                     : `${formatCurrency(g.remaining, g.currency)} to go`}
                 </span>
-                <Button variant="secondary" size="sm" onClick={() => handleAddFunds(g)}>
+                <Button variant="secondary" size="sm" onClick={() => { setContributingGoal(g); setContribAmount('1000'); }}>
                   <Plus className="w-3.5 h-3.5" /> Add Funds
                 </Button>
               </div>

@@ -280,13 +280,33 @@ export default function BudgetsPage() {
                 </div>
               </div>
 
-              <div className="h-2 w-full rounded-full bg-[#F2F2F7] overflow-hidden mb-4">
+              <div className="h-2 w-full rounded-full bg-[#F2F2F7] overflow-hidden relative">
                 <div
                   className={`h-full rounded-full transition-all duration-500 ${
-                    b.isOverBudget ? 'bg-[#C8373B]' : b.utilization >= 80 ? 'bg-[#B26A00]' : 'bg-[#1F8A5B]'
+                    b.isOverBudget
+                      ? 'bg-[#C8373B]'
+                      : b.paceStatus === 'fast'
+                      ? 'bg-[#B26A00]'
+                      : 'bg-[#1F8A5B]'
                   }`}
                   style={{ width: `${Math.min(100, b.utilization)}%` }}
                 />
+                {typeof b.pacePct === 'number' && (
+                  <div
+                    title={`Period elapsed: ${b.pacePct}%`}
+                    className="absolute top-0 bottom-0 w-0.5 bg-[#1D1D1F]/40"
+                    style={{ left: `${Math.min(99, b.pacePct)}%` }}
+                  />
+                )}
+              </div>
+              <div className="mt-1.5 mb-3 text-[11px] text-[#6E6E73]">
+                {b.isOverBudget
+                  ? 'Over budget for this period'
+                  : b.paceStatus === 'fast'
+                  ? `Running fast — ${b.pacePct}% of period elapsed`
+                  : typeof b.pacePct === 'number'
+                  ? `On track — ${b.pacePct}% of period elapsed`
+                  : ''}
               </div>
 
               <div className="grid grid-cols-3 gap-2 rounded-[14px] bg-[#F5F5F7] p-3 text-center">

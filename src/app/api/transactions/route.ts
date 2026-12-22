@@ -19,6 +19,7 @@ export async function GET(req: NextRequest) {
     const type = sp.get('type');
     const accountId = sp.get('accountId');
     const categoryId = sp.get('categoryId');
+    const uncategorized = sp.get('uncategorized') === '1';
     const search = sp.get('search')?.trim();
     const from = sp.get('from');
     const to = sp.get('to');
@@ -30,7 +31,12 @@ export async function GET(req: NextRequest) {
     if (accountId && /^[0-9a-fA-F]{24}$/.test(accountId)) {
       filter.$or = [{ accountId }, { toAccountId: accountId }];
     }
-    if (categoryId && /^[0-9a-fA-F]{24}$/.test(categoryId)) filter.categoryId = categoryId;
+    if (uncategorized) {
+      filter.categoryId = null;
+      if (!filter.type) filter.type = { $ne: 'transfer' };
+    } else if (categoryId && /^[0-9a-fA-F]{24}$/.test(categoryId)) {
+      filter.categoryId = categoryId;
+    }
     if (from || to) {
       const dateCond: Record<string, Date> = {};
       if (from && !Number.isNaN(Date.parse(from))) dateCond.$gte = new Date(from);

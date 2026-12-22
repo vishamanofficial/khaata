@@ -14,6 +14,12 @@ import {
   Tag,
   BarChart3,
   Wallet,
+  CalendarClock,
+  Repeat,
+  PieChart,
+  Flag,
+  Users,
+  Check,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -38,6 +44,7 @@ import { apiFetch } from '@/lib/client-api';
 import { cacheWorkspaceMeta } from '@/lib/offline-db';
 import { formatCurrency } from '@/lib/money';
 import { useAuth } from '@/context/AuthContext';
+import { useToast } from '@/context/ToastContext';
 import type { AccountDTO, CategoryDTO, DashboardAnalyticsDTO, TransactionDTO } from '@/lib/types';
 
 function getGreeting(): string {
@@ -49,6 +56,7 @@ function getGreeting(): string {
 
 export default function DashboardPage() {
   const { user, pendingCount } = useAuth();
+  const toast = useToast();
   const [preset, setPreset] = useState<'week' | 'month' | 'year'>('month');
   const [hideBalance, setHideBalance] = useState(false);
   const [data, setData] = useState<DashboardAnalyticsDTO | null>(null);
@@ -162,13 +170,17 @@ export default function DashboardPage() {
                 {masked(data?.summary.totalBalance || '0')}
               </div>
 
-              <div className="flex items-center justify-between pt-3.5 border-t border-white/10 text-[12px]">
-                <span className="text-white/55 flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3.5 border-t border-white/10 text-[12px]">
+                <span className="text-white/60 flex items-center gap-1.5 tabular-nums">
                   <Wallet className="w-3.5 h-3.5" />
-                  {accounts.length} active account{accounts.length === 1 ? '' : 's'}
+                  {data?.summary.spentToday !== undefined
+                    ? `Today ${masked(data.summary.spentToday)}`
+                    : `${accounts.length} active account${accounts.length === 1 ? '' : 's'}`}
                 </span>
                 <span className="text-white/85 font-medium tabular-nums">
-                  {data?.summary.safeToSpend
+                  {data?.summary.dailySafeToSpend
+                    ? `${masked(data.summary.dailySafeToSpend)}/day left (${data.summary.daysLeftInMonth}d)`
+                    : data?.summary.safeToSpend
                     ? `Safe ${masked(data.summary.safeToSpend)}`
                     : `Net ${masked(data?.summary.netSavings || '0')}`}
                 </span>
@@ -211,8 +223,33 @@ export default function DashboardPage() {
             </div>
           </div>
 
+          {/* Quick Mobile Shortcuts (surfaces tools hidden from bottom bar) */}
+          <section className="lg:hidden">
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1 no-scrollbar">
+              {[
+                { href: '/accounts', label: 'Accounts', icon: Wallet },
+                { href: '/budgets', label: 'Budgets', icon: PieChart },
+                { href: '/recurring', label: 'Recurring', icon: Repeat },
+                { href: '/goals', label: 'Goals', icon: Flag },
+                { href: '/debts', label: 'Splits', icon: Users },
+              ].map((item) => {
+                const Icon = item.icon;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white border border-black/[0.06] text-[12.5px] font-medium text-[#1D1D1F] shrink-0 shadow-[0_1px_2px_rgba(0,0,0,0.03)] active:scale-95 transition-transform"
+                  >
+                    <Icon className="w-3.5 h-3.5 text-[#0071E3]" />
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </div>
+          </section>
+
           {/* Needs Attention (real items only) */}
-          {(pendingCount > 0 || uncategorizedCount > 0) && (
+          {(pendingCount > 0 || uncategorizedCount > 0 || (data?.summary.upcomingBillsList?.length || 0) > 0) && (
             <section>
               <SectionHeader title="Needs Attention" />
               <Card className="divide-y divide-black/[0.06] overflow-hidden">
@@ -230,7 +267,7 @@ export default function DashboardPage() {
                 )}
                 {uncategorizedCount > 0 && (
                   <Link
-                    href="/transactions"
+                    href="/transactions?uncategorized=1"
                     className="flex items-center justify-between px-5 py-3.5 hover:bg-black/[0.02] transition-colors"
                   >
                     <span className="flex items-center gap-3 text-[14px] font-medium text-[#1D1D1F]">
@@ -240,6 +277,57 @@ export default function DashboardPage() {
                     <Badge tone="blue">{uncategorizedCount}</Badge>
                   </Link>
                 )}
+                {data?.summary.upcomingBillsList?.slice(0, 4).map((bill) => (
+                  <div
+                    key={`${bill.kind}-${bill.id}`}
+                    className="flex items-center justify-between gap-3 px-5 py-3.5"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <CalendarClock
+                        className={`w-4 h-4 shrink-0 ${
+                          bill.isDueTodayOrPast ? 'text-[#C8373B]' : 'text-[#B26A00]'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-[14px] font-medium text-[#1D1D1F] truncate">
+                          {bill.name}
+                        </div>
+                        <div className="text-[11.5px] text-[#6E6E73]">
+                          {bill.isDueTodayOrPast ? 'Due now' : `Due ${bill.dueDate.slice(0, 10)}`}
+                          {' · '}
+                          <span className="tabular-nums font-medium">
+                            {hideBalance ? '•••' : formatCurrency(bill.amount, bill.currency)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    {bill.kind === 'recurring' ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={async () => {
+                          try {
+                            await apiFetch(`/api/recurring/${bill.id}`, {
+                              method: 'POST',
+                              body: JSON.stringify({ action: 'confirm' }),
+                            });
+                            toast.success(`Logged ${bill.name}.`);
+                            loadData();
+                          } catch {
+                            toast.error('Could not log bill.');
+                          }
+                        }}
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Log
+                      </Button>
+                    ) : (
+                      <Link href="/accounts">
+                        <Badge tone={bill.isDueTodayOrPast ? 'rose' : 'amber'}>Card</Badge>
+                      </Link>
+                    )}
+                  </div>
+                ))}
               </Card>
             </section>
           )}
@@ -278,18 +366,39 @@ export default function DashboardPage() {
                     {data.summary.overallBudget.utilization}%
                   </Badge>
                 </div>
-                <div className="h-2 w-full rounded-full bg-[#F2F2F7] overflow-hidden">
+                <div className="h-2 w-full rounded-full bg-[#F2F2F7] overflow-hidden relative">
                   <div
                     className={`h-full rounded-full transition-all duration-500 ${
                       data.summary.overallBudget.isOverBudget
                         ? 'bg-[#C8373B]'
-                        : data.summary.overallBudget.utilization >= 80
+                        : data.summary.overallBudget.paceStatus === 'fast'
                         ? 'bg-[#B26A00]'
                         : 'bg-[#1F8A5B]'
                     }`}
                     style={{ width: `${Math.min(100, data.summary.overallBudget.utilization)}%` }}
                   />
+                  {typeof data.summary.overallBudget.pacePct === 'number' && (
+                    <div
+                      title={`Month elapsed: ${data.summary.overallBudget.pacePct}%`}
+                      className="absolute top-0 bottom-0 w-0.5 bg-[#1D1D1F]/40"
+                      style={{ left: `${Math.min(99, data.summary.overallBudget.pacePct)}%` }}
+                    />
+                  )}
                 </div>
+                {typeof data.summary.overallBudget.pacePct === 'number' && (
+                  <div className="mt-2 flex items-center justify-between text-[11.5px] text-[#6E6E73]">
+                    <span>
+                      {data.summary.overallBudget.paceStatus === 'over'
+                        ? 'Over budget for this period'
+                        : data.summary.overallBudget.paceStatus === 'fast'
+                        ? `Spending faster than pace (${data.summary.overallBudget.pacePct}% of period elapsed)`
+                        : `On track (${data.summary.overallBudget.pacePct}% of period elapsed)`}
+                    </span>
+                    <span className="tabular-nums font-medium">
+                      {formatCurrency(data.summary.overallBudget.remaining, base)} left
+                    </span>
+                  </div>
+                )}
               </Card>
             </section>
           )}

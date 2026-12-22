@@ -89,6 +89,8 @@ export const createAccountSchema = z.object({
   openingBalance: decimalString.default('0'),
   icon: z.string().trim().max(40).default('landmark'),
   color: z.string().trim().max(20).default('#0F172A'),
+  statementDay: z.number().int().min(1).max(31).optional().nullable(),
+  dueDay: z.number().int().min(1).max(31).optional().nullable(),
 });
 
 export const updateAccountSchema = z.object({
@@ -96,6 +98,8 @@ export const updateAccountSchema = z.object({
   type: z.enum(['cash', 'bank', 'savings', 'credit_card', 'wallet', 'other']).optional(),
   icon: z.string().trim().max(40).optional(),
   color: z.string().trim().max(20).optional(),
+  statementDay: z.number().int().min(1).max(31).optional().nullable(),
+  dueDay: z.number().int().min(1).max(31).optional().nullable(),
   isArchived: z.boolean().optional(),
 });
 
@@ -128,7 +132,7 @@ export const createTransactionSchema = z
     description: z.string().trim().max(200).default(''),
     notes: z.string().trim().max(1000).default(''),
     tags: z.array(z.string().trim().min(1).max(32)).max(15).default([]),
-    receiptUrl: z.string().trim().max(500).default(''),
+    receiptUrl: z.string().trim().max(300000).default(''),
     idempotencyKey: z.string().trim().max(120).optional(),
     source: z.enum(['web', 'quick_add', 'offline_sync', 'api']).default('web'),
   })
@@ -165,6 +169,7 @@ export const updateTransactionSchema = z.object({
   description: z.string().trim().max(200).optional(),
   notes: z.string().trim().max(1000).optional(),
   tags: z.array(z.string().trim().min(1).max(32)).max(15).optional(),
+  receiptUrl: z.string().trim().max(300000).optional(),
 });
 
 export const createBudgetSchema = z.object({

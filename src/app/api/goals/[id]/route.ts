@@ -5,6 +5,7 @@ import { Goal } from '@/models/Goal';
 import { requireUser } from '@/lib/auth';
 import { handleApiError, NotFoundError } from '@/lib/errors';
 import { addMoney, roundMoney } from '@/lib/money';
+import { createLedgerTransaction } from '@/services/ledger';
 
 interface Ctx {
   params: Promise<{ id: string }>;
@@ -21,8 +22,21 @@ export async function PATCH(req: NextRequest, context: Ctx) {
     if (!goal) throw new NotFoundError('Goal not found');
 
     if (body.addAmount !== undefined) {
-      const next = addMoney(goal.currentAmount.toString(), String(body.addAmount), goal.currency);
+      const addStr = roundMoney(String(body.addAmount), goal.currency);
+      const next = addMoney(goal.currentAmount.toString(), addStr, goal.currency);
       goal.currentAmount = mongoose.Types.Decimal128.fromString(next);
+      if (body.accountId && /^[0-9a-fA-F]{24}$/.test(String(body.accountId))) {
+        await createLedgerTransaction(user, {
+          type: 'expense',
+          accountId: String(body.accountId),
+          amount: addStr,
+          currency: goal.currency,
+          date: new Date().toISOString(),
+          description: `Saved to goal: ${goal.name}`,
+          notes: 'Goal contribution',
+          source: 'api',
+        });
+      }
     } else if (body.currentAmount !== undefined) {
       goal.currentAmount = mongoose.Types.Decimal128.fromString(
         roundMoney(String(body.currentAmount), goal.currency)

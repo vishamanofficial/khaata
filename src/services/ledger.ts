@@ -22,6 +22,8 @@ export function serializeAccount(a: IAccount | Record<string, unknown>) {
     currentBalance: roundMoney(doc.currentBalance?.toString() || '0', doc.currency),
     icon: doc.icon,
     color: doc.color,
+    statementDay: doc.statementDay ?? null,
+    dueDay: doc.dueDay ?? null,
     isArchived: doc.isArchived,
     createdAt: doc.createdAt?.toISOString?.() || new Date().toISOString(),
   };

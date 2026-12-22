@@ -53,6 +53,8 @@ export async function PATCH(req: NextRequest, context: Ctx) {
     if (input.type !== undefined) acc.type = input.type;
     if (input.icon !== undefined) acc.icon = input.icon;
     if (input.color !== undefined) acc.color = input.color;
+    if (input.statementDay !== undefined) acc.statementDay = input.statementDay;
+    if (input.dueDay !== undefined) acc.dueDay = input.dueDay;
     if (input.isArchived !== undefined) acc.isArchived = input.isArchived;
 
     await acc.save();

@@ -8,6 +8,7 @@ import { Category } from '@/models/Category';
 import { requireUser } from '@/lib/auth';
 import { handleApiError } from '@/lib/errors';
 import { addMoney, roundMoney, toDecimal } from '@/lib/money';
+import { createLedgerTransaction } from '@/services/ledger';
 
 const createSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -19,7 +20,17 @@ const createSchema = z.object({
   frequency: z.enum(['daily', 'weekly', 'monthly', 'yearly']).default('monthly'),
   nextDueDate: z.string(),
   isSubscription: z.boolean().default(false),
+  autoPost: z.boolean().default(false),
 });
+
+function advanceDueDate(date: Date, frequency: 'daily' | 'weekly' | 'monthly' | 'yearly'): Date {
+  const next = new Date(date);
+  if (frequency === 'daily') next.setDate(next.getDate() + 1);
+  else if (frequency === 'weekly') next.setDate(next.getDate() + 7);
+  else if (frequency === 'yearly') next.setFullYear(next.getFullYear() + 1);
+  else next.setMonth(next.getMonth() + 1);
+  return next;
+}
 
 function serialize(r: any, accMap: Map<string, string>, catMap: Map<string, string>) {
   return {
@@ -36,6 +47,7 @@ function serialize(r: any, accMap: Map<string, string>, catMap: Map<string, stri
     nextDueDate: new Date(r.nextDueDate).toISOString(),
     isSubscription: Boolean(r.isSubscription),
     isActive: Boolean(r.isActive),
+    autoPost: Boolean(r.autoPost),
   };
 }
 
@@ -43,6 +55,36 @@ export async function GET(req: NextRequest) {
   try {
     const user = await requireUser(req);
     await connectDB();
+
+    // Auto-post due recurring items with autoPost enabled (capped per item to avoid runaway loops)
+    const nowEnd = new Date();
+    nowEnd.setHours(23, 59, 59, 999);
+    const autoDue = await Recurring.find({
+      userId: user._id,
+      isActive: true,
+      autoPost: true,
+      nextDueDate: { $lte: nowEnd },
+    });
+    for (const rec of autoDue) {
+      let guard = 0;
+      while (new Date(rec.nextDueDate) <= nowEnd && guard < 12) {
+        await createLedgerTransaction(user, {
+          type: rec.type,
+          accountId: rec.accountId.toString(),
+          categoryId: rec.categoryId?.toString() || null,
+          amount: rec.amount.toString(),
+          currency: rec.currency,
+          date: new Date(rec.nextDueDate).toISOString(),
+          description: rec.name,
+          notes: rec.isSubscription ? 'Auto-posted subscription' : 'Auto-posted recurring entry',
+          idempotencyKey: `autopost-${rec._id.toString()}-${new Date(rec.nextDueDate).toISOString().slice(0, 10)}`,
+          source: 'api',
+        });
+        rec.nextDueDate = advanceDueDate(rec.nextDueDate, rec.frequency);
+        guard += 1;
+      }
+      await rec.save();
+    }
     const [items, accounts, categories] = await Promise.all([
       Recurring.find({ userId: user._id, isActive: true }).sort({ nextDueDate: 1 }).lean(),
       Account.find({ userId: user._id }).select('name').lean(),
@@ -108,6 +150,7 @@ export async function POST(req: NextRequest) {
       nextDueDate: new Date(input.nextDueDate),
       isSubscription: input.isSubscription,
       isActive: true,
+      autoPost: input.autoPost,
     });
 
     return NextResponse.json({ success: true, id: doc._id.toString() }, { status: 201 });

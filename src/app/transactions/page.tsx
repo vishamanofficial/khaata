@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Plus,
   Download,
+  Upload,
   Search,
   Pencil,
   Trash2,
@@ -12,6 +13,8 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   Clock,
+  Tag,
+  X,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { TransactionModal } from '@/components/TransactionModal';
@@ -51,10 +54,28 @@ export default function TransactionsPage() {
   const [search, setSearch] = useState('');
   const [type, setType] = useState<'all' | 'expense' | 'income' | 'transfer'>('all');
   const [accountId, setAccountId] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [uncategorizedOnly, setUncategorizedOnly] = useState(false);
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [page, setPage] = useState(1);
+
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkCatId, setBulkCatId] = useState('');
+  const [showImport, setShowImport] = useState(false);
+  const [importAccountId, setImportAccountId] = useState('');
+  const [importRows, setImportRows] = useState<Array<{ date: string; amount: string; type: 'expense' | 'income'; description: string }>>([]);
+  const [importing, setImporting] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<TransactionDTO | null>(null);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get('uncategorized') === '1') setUncategorizedOnly(true);
+    }
+  }, []);
 
   const loadData = useCallback(async () => {
     if (!user) return;
@@ -69,6 +90,10 @@ export default function TransactionsPage() {
       if (search.trim()) qs.set('search', search.trim());
       if (type !== 'all') qs.set('type', type);
       if (accountId) qs.set('accountId', accountId);
+      if (uncategorizedOnly) qs.set('uncategorized', '1');
+      else if (categoryFilter) qs.set('categoryId', categoryFilter);
+      if (fromDate) qs.set('from', fromDate);
+      if (toDate) qs.set('to', toDate);
 
       const [txRes, accRes, catRes, pend] = await Promise.all([
         apiFetch<{ transactions: TransactionDTO[]; pagination: typeof pagination }>(
@@ -83,13 +108,17 @@ export default function TransactionsPage() {
       setPagination(txRes.pagination);
       setAccounts(accRes.accounts || []);
       setCategories(catRes.categories || []);
+      if (!importAccountId && accRes.accounts?.[0]) {
+        const firstActive = accRes.accounts.find((a) => !a.isArchived) || accRes.accounts[0];
+        if (firstActive) setImportAccountId(firstActive.id);
+      }
       setPending(pend);
     } catch {
       setPending(await listPendingTransactions());
     } finally {
       setLoading(false);
     }
-  }, [user, page, search, type, accountId, pendingCount]);
+  }, [user, page, search, type, accountId, categoryFilter, uncategorizedOnly, fromDate, toDate, importAccountId, pendingCount]);
 
   useEffect(() => {
     loadData();
@@ -143,12 +172,116 @@ export default function TransactionsPage() {
     }
   };
 
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleBulkCategorize = async () => {
+    if (selectedIds.length === 0 || !bulkCatId) return;
+    try {
+      await apiFetch('/api/transactions/bulk', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'categorize', ids: selectedIds, categoryId: bulkCatId }),
+      });
+      toast.success(`Categorized ${selectedIds.length} transaction(s).`);
+      setSelectedIds([]);
+      setBulkCatId('');
+      loadData();
+    } catch {
+      toast.error('Bulk update failed.');
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.length === 0) return;
+    if (!window.confirm(`Delete ${selectedIds.length} selected transaction(s)? Balances will be reversed.`)) return;
+    try {
+      await apiFetch('/api/transactions/bulk', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'delete', ids: selectedIds }),
+      });
+      toast.success(`Deleted ${selectedIds.length} transaction(s).`);
+      setSelectedIds([]);
+      loadData();
+    } catch {
+      toast.error('Bulk delete failed.');
+    }
+  };
+
+  const handleCsvFile = async (file: File | null) => {
+    if (!file) return;
+    const text = await file.text();
+    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length < 2) {
+      toast.error('CSV must include a header row and at least one entry.');
+      return;
+    }
+    const splitCsvLine = (line: string) =>
+      line.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/).map((c) => c.replace(/^"|"$/g, '').trim());
+    const headers = splitCsvLine(lines[0]).map((h) => h.toLowerCase());
+    const dateIdx = headers.findIndex((h) => h.includes('date'));
+    const amtIdx = headers.findIndex((h) => h.includes('amount') || h.includes('debit') || h.includes('value'));
+    const descIdx = headers.findIndex((h) => h.includes('desc') || h.includes('narrat') || h.includes('merchant') || h.includes('note'));
+    const typeIdx = headers.findIndex((h) => h.includes('type'));
+
+    if (dateIdx < 0 || amtIdx < 0) {
+      toast.error('Could not find Date and Amount columns in CSV.');
+      return;
+    }
+
+    const parsed: typeof importRows = [];
+    for (const line of lines.slice(1).slice(0, 200)) {
+      const cols = splitCsvLine(line);
+      const rawAmt = (cols[amtIdx] || '').replace(/[₹$,\s]/g, '');
+      const num = parseFloat(rawAmt);
+      if (!Number.isFinite(num) || num === 0) continue;
+      const rawType = (typeIdx >= 0 ? cols[typeIdx] : '').toLowerCase();
+      const txType: 'expense' | 'income' =
+        rawType.includes('credit') || rawType.includes('income') || num > 0 && rawType === 'cr'
+          ? 'income'
+          : 'expense';
+      parsed.push({
+        date: cols[dateIdx] || new Date().toISOString().slice(0, 10),
+        amount: String(Math.abs(num)),
+        type: txType,
+        description: descIdx >= 0 ? cols[descIdx] || '' : '',
+      });
+    }
+    setImportRows(parsed);
+    if (parsed.length === 0) toast.error('No valid rows found in CSV.');
+  };
+
+  const handleRunImport = async () => {
+    if (!importAccountId || importRows.length === 0) return;
+    setImporting(true);
+    try {
+      const res = await apiFetch<{ imported: number; skipped: number }>('/api/transactions/import', {
+        method: 'POST',
+        body: JSON.stringify({ accountId: importAccountId, rows: importRows }),
+      });
+      toast.success(`Imported ${res.imported} row(s)${res.skipped ? `, skipped ${res.skipped}` : ''}.`);
+      setImportRows([]);
+      setShowImport(false);
+      loadData();
+    } catch {
+      toast.error('CSV import failed.');
+    } finally {
+      setImporting(false);
+    }
+  };
+
   return (
     <AppShell
       title="Activity"
       subtitle={`${pagination.total} transaction${pagination.total === 1 ? '' : 's'}`}
       action={
         <div className="flex items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={() => setShowImport((v) => !v)}>
+            <Upload className="w-3.5 h-3.5" />
+            Import
+          </Button>
           <a href="/api/transactions/export" download>
             <Button variant="secondary" size="sm">
               <Download className="w-3.5 h-3.5" />
@@ -199,23 +332,156 @@ export default function TransactionsPage() {
             ]}
           />
 
-          <select
-            value={accountId}
-            onChange={(e) => {
-              setPage(1);
-              setAccountId(e.target.value);
-            }}
-            className="rounded-full bg-white border border-black/[0.08] px-3.5 py-1.5 text-[12px] font-medium text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] cursor-pointer"
-          >
-            <option value="">All accounts</option>
-            {accounts.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setPage(1);
+                setUncategorizedOnly((v) => !v);
+                setCategoryFilter('');
+              }}
+              className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[12px] font-medium border transition cursor-pointer ${
+                uncategorizedOnly
+                  ? 'bg-[#0071E3] text-white border-[#0071E3]'
+                  : 'bg-white text-[#1D1D1F] border-black/[0.08]'
+              }`}
+            >
+              <Tag className="w-3 h-3" />
+              Uncategorized
+            </button>
+
+            <select
+              value={accountId}
+              onChange={(e) => {
+                setPage(1);
+                setAccountId(e.target.value);
+              }}
+              className="rounded-full bg-white border border-black/[0.08] px-3 py-1.5 text-[12px] font-medium text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] cursor-pointer"
+            >
+              <option value="">All accounts</option>
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={categoryFilter}
+              onChange={(e) => {
+                setPage(1);
+                setUncategorizedOnly(false);
+                setCategoryFilter(e.target.value);
+              }}
+              className="rounded-full bg-white border border-black/[0.08] px-3 py-1.5 text-[12px] font-medium text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] cursor-pointer"
+            >
+              <option value="">All categories</option>
+              {categories.filter((c) => !c.isArchived).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="date"
+              value={fromDate}
+              onChange={(e) => {
+                setPage(1);
+                setFromDate(e.target.value);
+              }}
+              title="From date"
+              className="rounded-full bg-white border border-black/[0.08] px-3 py-1.5 text-[12px] text-[#1D1D1F] focus:outline-none focus:border-[#0071E3]"
+            />
+            <input
+              type="date"
+              value={toDate}
+              onChange={(e) => {
+                setPage(1);
+                setToDate(e.target.value);
+              }}
+              title="To date"
+              className="rounded-full bg-white border border-black/[0.08] px-3 py-1.5 text-[12px] text-[#1D1D1F] focus:outline-none focus:border-[#0071E3]"
+            />
+          </div>
         </div>
       </div>
+
+      {/* CSV Import Wizard Panel */}
+      {showImport && (
+        <Card className="p-5 mb-6 animate-sheet-up border-[#0071E3]/20">
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <h2 className="text-[15px] font-semibold text-[#1D1D1F]">Import Bank / UPI CSV</h2>
+              <p className="text-[12px] text-[#6E6E73]">
+                Upload a CSV containing <code>Date</code>, <code>Amount</code>, and optional <code>Description</code> / <code>Type</code> columns.
+              </p>
+            </div>
+            <button onClick={() => setShowImport(false)} className="p-1.5 rounded-full hover:bg-black/[0.05] cursor-pointer">
+              <X className="w-4 h-4 text-[#6E6E73]" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <select
+              value={importAccountId}
+              onChange={(e) => setImportAccountId(e.target.value)}
+              className="rounded-[12px] bg-white border border-black/[0.08] px-3 py-2 text-[13px] text-[#1D1D1F]"
+            >
+              {accounts.filter((a) => !a.isArchived).map((a) => (
+                <option key={a.id} value={a.id}>{a.name}</option>
+              ))}
+            </select>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={(e) => handleCsvFile(e.target.files?.[0] || null)}
+              className="text-[12.5px] text-[#6E6E73] file:mr-3 file:rounded-full file:border-0 file:bg-[#0071E3]/10 file:px-3 file:py-1.5 file:text-[12px] file:font-semibold file:text-[#0071E3] cursor-pointer"
+            />
+            {importRows.length > 0 && (
+              <Button variant="accent" size="sm" disabled={importing} onClick={handleRunImport}>
+                {importing ? 'Importing…' : `Import ${importRows.length} rows`}
+              </Button>
+            )}
+          </div>
+        </Card>
+      )}
+
+      {/* Bulk Action Bar */}
+      {selectedIds.length > 0 && (
+        <div className="mb-4 px-4 py-2.5 rounded-[16px] bg-[#1D1D1F] text-white flex flex-wrap items-center justify-between gap-3 animate-sheet-up">
+          <span className="text-[13px] font-semibold">
+            {selectedIds.length} selected
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={bulkCatId}
+              onChange={(e) => setBulkCatId(e.target.value)}
+              className="rounded-full bg-white/15 text-white px-3 py-1 text-[12px] focus:outline-none"
+            >
+              <option value="" className="text-[#1D1D1F]">Set category…</option>
+              {categories.filter((c) => !c.isArchived).map((c) => (
+                <option key={c.id} value={c.id} className="text-[#1D1D1F]">
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            {bulkCatId && (
+              <Button size="sm" variant="accent" onClick={handleBulkCategorize}>
+                Apply
+              </Button>
+            )}
+            <Button size="sm" variant="secondary" onClick={handleBulkDelete}>
+              <Trash2 className="w-3.5 h-3.5" /> Delete
+            </Button>
+            <button
+              onClick={() => setSelectedIds([])}
+              className="text-[12px] text-white/70 hover:text-white px-1 cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Pending Offline Sync Section */}
       {pending.length > 0 && (
@@ -297,7 +563,15 @@ export default function TransactionsPage() {
                     }}
                     className="group px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-black/[0.02] active:bg-black/[0.04] transition-colors cursor-pointer"
                   >
-                    <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.includes(tx.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleSelect(tx.id)}
+                        aria-label={`Select ${tx.description || 'transaction'}`}
+                        className="w-4 h-4 accent-[#0071E3] shrink-0 cursor-pointer"
+                      />
                       <div
                         className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
                           tx.type === 'income'

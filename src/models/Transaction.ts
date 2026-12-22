@@ -63,7 +63,7 @@ const TransactionSchema = new Schema<ITransaction>(
     description: { type: String, default: '', trim: true, maxlength: 200 },
     notes: { type: String, default: '', trim: true, maxlength: 1000 },
     tags: [{ type: String, trim: true, maxlength: 32 }],
-    receiptUrl: { type: String, default: '', maxlength: 500 },
+    receiptUrl: { type: String, default: '', maxlength: 300000 },
     idempotencyKey: { type: String, trim: true, maxlength: 120 },
     source: {
       type: String,
